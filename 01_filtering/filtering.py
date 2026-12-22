@@ -4,6 +4,7 @@ import cv2 as cv
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import convolve2d
+import sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 IMAGE_PATH = os.path.join(ROOT, "..", "resources", "images", "cute_dog.jpg")
@@ -52,14 +53,49 @@ def gray(image):
 # 10  10  10
 # 10 255  10
 # 10  10  10
-# Mean   = (8×10 + 255) / 9 = 335 / 9 = 37.2   (the outlier leaks in)
+# Mean   = (8×10 + 255) = 335 / 9 = 37.2   (the outlier leaks in)
 # Median = sorted: eight 10s, one 255, so the middle value is 10   (the outlier is gone)
 # Then add salt-and-pepper noise to ~2% of the dog's pixels (fix the RNG seed).
 # Compare cv.GaussianBlur vs cv.medianBlur(..., 3): the Gaussian smears specks, the median deletes them.
 # Also: median-blur the impulse image from Cell 5. The single bright pixel disappears completely,
 # because a median has no kernel, so it has no impulse response.
-def median_demo(I):
-    pass
+def median_demo(I, img):
+     # Part 1: the patch
+    patch = np.array([[10,  10, 10],
+                      [10, 255, 10],
+                      [10,  10, 10]], dtype=np.uint8)
+    print("Mean:", np.mean(patch))            # expect 37.2
+    print("Median:", np.median(patch))          # expect 10
+
+    # Part 2: the impulse image
+    IR = np.zeros((5, 5), dtype=np.uint8)
+    IR[2, 2] = 255            # one bright pixel in the center
+    print(cv.medianBlur(IR, 3))     # expect all zeros
+
+    # Part 3: noise on the dog
+    rng = np.random.default_rng(0)
+    r = rng.random(img.shape)       # one number from 0 to 1 per pixel
+    noisy = img.copy()
+    noisy[r < 0.01] = 0                 # pepper: about 1% of pixels
+    noisy[r > 0.99] = 255               # salt: a different 1%
+
+    show("Noisy", noisy)
+    show("Gaussian", cv.GaussianBlur(noisy, (3, 3), 0))
+    show("Median", my_median(noisy))
+
+
+
+def my_median(I):
+    I = np.array(I).astype(np.float32)
+    blurred = np.zeros((I.shape[0]-2, I.shape[1]-2), dtype=np.float32)
+    print(blurred.shape)
+    for i in range(1, I.shape[0]-1):
+        for j in range(1, I.shape[1]-1):            
+            neighborhood = I[i-1:i+2, j-1:j+2]            
+            blurred_value = np.median(neighborhood)
+            blurred[i-1, j-1] = blurred_value            
+
+    return blurred
 
 # Cell 8: Scale up to cute_dog.jpg
 # Write my_filter2d(img, kernel) with NO per-pixel loop:
@@ -72,15 +108,57 @@ def median_demo(I):
 #   - time it vs a naive per-pixel loop (like the ~200× in 00)
 #   - show original vs 15×15 box vs 15×15 Gaussian
 def my_filter2d(img, kernel):
-    pass
+    img = np.array(img).astype(np.float32)
+    H, W = img.shape[:2]
+    k = kernel.shape[0]
+    padded = np.pad(img, k//2, mode="reflect")
+
+    output = np.zeros((H, W), dtype=np.float32)
+    for i in range(0, kernel.shape[0]):
+        for j in range(0, kernel.shape[1]): 
+            shifted = padded[i: i+H, j:j+W]      
+            output += kernel[i, j] * shifted
+
+    return output            
+
+
 
 # Cell 7: Separability
 # Blur the rows with [1, 2, 1] / 4, then the columns with the same kernel.
 # Compare with the 2D 3×3 kernel: same numbers, up to float noise.
 # Cost per pixel: 3×3 → 9 multiplies in 2D vs 3 + 3 = 6 separated.
 #                 15×15 → 225 vs 30. Print these counts.
-def separable_blur(I):
-    pass
+def separable_blur(I, mode='reflect'):
+    I = np.array(I).astype(np.float32)
+    padded = np.zeros((I.shape[0]+2, I.shape[1]+2), dtype=np.float32)
+    kernel = np.array([[1, 2, 1]], dtype=np.float32)
+    for i in range(0, I.shape[0]):
+        for j in range(0, I.shape[1]):                        
+            padded[i+1, j+1] = I[i, j]
+
+    if mode == 'reflect':
+        padded[:, 0] = padded[:, 2]
+        padded[:, -1] = padded[:, -3]   
+        padded[0, :] = padded[2, :]
+        padded[-1, :] = padded[-3, :]
+    print("Padded image:\n", padded)   
+
+    rows, cols = padded.shape                          # 7, 7
+    row_pass = np.zeros((rows, cols-2), dtype=np.float32)   # 7×5
+
+    for i in range(0, rows):            # every padded row
+        for j in range(1, cols-1):      # interior columns only
+            neighborhood = padded[i, j-1:j+2]          # 1 row, 3 columns
+            row_pass[i, j-1] = np.sum(neighborhood * kernel) / 4
+
+    blurred = np.zeros((rows-2, cols-2), dtype=np.float32)   # 5×5
+
+    for i in range(1, rows-1):         # interior rows only
+        for j in range(1, cols-2):     # every column of row_pass
+            neighborhood = row_pass[i-1:i+2, j]        # 3 rows, 1 column
+            blurred[i-1, j] = np.sum(neighborhood * kernel) / 4
+
+    return blurred
 
 # Cell 6: Gaussian blur by hand
 # 3-tap Gaussian (σ = 0 in OpenCV): [0.25, 0.5, 0.25] = [1, 2, 1] / 4. The middle pixel gets the most weight.
@@ -217,35 +295,72 @@ def build_and_print(I):
     print("Input Image:", np.array(I).astype(np.uint8).shape)
 
 
+
+def run_cell_1_to_3(I, g):
+    build_and_print(I)
+    blur(I)
+    print(box_blur_loop(I))
+    show("Box blur 3x3", box_blur_loop(g).astype(np.uint8))
+
+
+def run_cell_4(I, g):
+    F = np.array(I, dtype=np.float32)
+    print("Matches cv.blur:", np.allclose(pad_and_blur(I, mode='reflect'), cv.blur(F, (3, 3))))
+    show("Box blur, reflect-101", pad_and_blur(g, mode='reflect').astype(np.uint8))
+
+
+def run_cell_5(I, g):
+    IR = np.zeros((5, 5), dtype=np.float32)
+    IR[2, 2] = 1
+    print("Impulse response:\n", impulse_response(IR))
+
+
+def run_cell_6(I, g):
+    F = np.array(I, dtype=np.float32)
+    print("Matches cv.GaussianBlur:", np.allclose(gaussian_by_hand(I), cv.GaussianBlur(F, (3, 3), 0)))
+    show("Gaussian by hand", gaussian_by_hand(g).astype(np.uint8))
+
+
+def run_cell_7(I, g):
+    T = np.random.default_rng(0).integers(0, 256, (5, 5)).astype(np.float32)
+    print("Matches cv.GaussianBlur:", np.allclose(separable_blur(T), cv.GaussianBlur(T, (3, 3), 0)))
+    for k in (3, 15):
+        print(f"{k}x{k}: {k*k} multiplies in 2D, {k+k} separated")
+    show("Separable by hand", separable_blur(g).astype(np.uint8))
+
+
+def run_cell_8(I, g):
+    g = g.astype(np.float32)
+    box = np.ones((15, 15), dtype=np.float32) / 225
+    g1 = cv.getGaussianKernel(15, 0)
+    gauss = (g1 @ g1.T).astype(np.float32)
+    mine = my_filter2d(g, gauss)
+    print("Max diff:", np.abs(mine - cv.GaussianBlur(g, (15, 15), 0)).max())
+    show("Box 15x15", my_filter2d(g, box).astype(np.uint8))
+    show("Gaussian 15x15", mine.astype(np.uint8))
+
+
+def run_cell_9(I, g):
+    crop = g[:200, :200]
+    print("Matches cv.medianBlur:", np.array_equal(my_median(crop), cv.medianBlur(crop, 3)))
+    median_demo(I, g)
+
+
 if __name__ == "__main__":
+    I = [[10, 10, 10, 100, 100]] * 5
+    g = gray(load(IMAGE_PATH))          # slow, so do it once and share it
 
-    I = [
-         [10,  10,  10,  100, 100],
-         [10,  10,  10,  100, 100],
-         [10,  10,  10,  100, 100],
-         [10,  10,  10,  100, 100],
-         [10,  10,  10,  100, 100]
-        ]
-    # build_and_print(I)
-    # blur(I)
-    # box_blur_loop(I)
-    # #box blur with real image
-    # show("Real blurred image", box_blur_loop(gray(load(IMAGE_PATH))).astype(np.uint8))
-    # #padding 
-    # print(pad_and_blur(I, mode='reflect'))
-    # print(cv.blur(np.array(I, dtype=np.float32), (3, 3)))
-    # show("Box blur with reflect-101 padding", pad_and_blur(gray(load(IMAGE_PATH)), mode='reflect').astype(np.uint8))
+    cells = {
+        "3": run_cell_1_to_3,
+        "4": run_cell_4,
+        "5": run_cell_5,
+        "6": run_cell_6,
+        "7": run_cell_7,
+        "8": run_cell_8,
+        "9": run_cell_9,
+    }
 
-    # IR = [
-    #         [0,  0,  0,  0,  0],
-    #         [0,  0,  0,  0,  0],
-    #         [0,  0,  1,  0,  0],
-    #         [0,  0,  0,  0,  0],
-    #         [0,  0,  0,  0,  0]
-    #         ]
-    # print("Impulse response:", impulse_response(IR))
-    # show("Impulse response", impulse_response(gray(load(IMAGE_PATH))))
-
-    print("Gaussian blur by hand:", gaussian_by_hand(I))
-    print(np.allclose(gaussian_by_hand(I), cv.GaussianBlur(np.array(I, dtype=np.float32), (3, 3), 0)))  
-    show("Gaussian blur by hand", gaussian_by_hand(gray(load(IMAGE_PATH))).astype(np.uint8))
+    chosen = sys.argv[1:] or cells.keys()   # nothing typed means run all
+    for name in chosen:
+        print(f"\n===== Cell {name} =====")
+        cells[name](I, g)    
